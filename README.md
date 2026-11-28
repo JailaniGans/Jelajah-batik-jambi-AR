@@ -60,7 +60,7 @@ Bagian ini merangkum aplikasi secara padat sebagai bahan pemaparan di hadapan do
 | 5 | Tambah dan **edit** motif oleh pengguna (teks + foto), tersimpan permanen | konten partisipatif tanpa update aplikasi | `ui/addmotif/`, `ui/editmotif/`, `data/repository/MotifRepository.kt` |
 | 6 | Offline-first, tanpa backend dan biaya server | §45–§46 | `data/repository/BatikRepository.kt` |
 | 7 | Konten budaya jujur: placeholder bila belum diverifikasi, tidak dikarang | §38 | `data/model/BatikData.kt` |
-| 8 | 63 unit test terpetakan ke spesifikasi | §52 — validasi | `app/src/test`, `app/src/androidTest` |
+| 8 | 70 unit test terpetakan ke spesifikasi | §52 — validasi | `app/src/test`, `app/src/androidTest` |
 
 ### Alur demo di hadapan penguji (±5 menit)
 
@@ -105,13 +105,13 @@ Bagian ini merangkum aplikasi secara padat sebagai bahan pemaparan di hadapan do
 | Deteksi motif langsung | Mendeteksi **foto motif batik asli** melalui kamera (ORB + homography), bukan harus mencetak marker terpisah |
 | Ketahanan deteksi | Foto referensi dinormalisasi sebelum ORB: rotasi **EXIF diterapkan** saat foto dipilih dan referensi **di-downscale** (maks. 1600 px/sisi) agar sejalan dengan skala frame kamera — foto HP resolusi tinggi tetap bisa dicocokkan |
 | Pendaftaran saat simpan | Motif baru **didaftarkan ke detektor AR saat disimpan** (ORB dihitung sekali di `registerDetectorTarget`) — begitu selesai, motif langsung bisa dipindai tanpa menunggu layar AR memuat ulang |
-| Model 3D | Menampilkan model `.glb` bertekstur di atas motif, mengikuti gerakan dan sudut pandang pengguna |
+| Model 3D | Menampilkan model `.glb` bertekstur di atas motif, mengikuti gerakan dan sudut pandang pengguna. Model **hilang otomatis dari layar** ketika motif sudah tidak terdeteksi |
 | Reticle pemindaian | Kotak siku yang "bernapas" saat mencari, lalu berubah menjadi kotak 4-sudut yang menempel pada motif terdeteksi |
 | Panel informasi | Bottom sheet berisi nama, kategori, dan deskripsi motif, plus tombol **Mulai Kuis** dan **Lihat Detail** |
 | Indikator status | Pill status: Mencari / Mengunci / **Motif ditemukan** / Hilang / Error. Setelah motif pertama ditemukan dalam sesi AR, pill tetap menampilkan **Motif ditemukan** walau kamera menjauh |
 | Interaksi objek | 1 jari = putar, 2 jari = geser, cubit-zoom = ubah skala, ketuk dua kali = reset |
 | Lampu senter | Kontrol torch untuk pencahayaan saat memindai motif gelap |
-| Ketahanan | Debounce konfirmasi/hilang marker, smoothing pose, dan status "sticky" agar objek tidak berkedip hilang saat tracking sesaat terputus |
+| Ketahanan | Debounce konfirmasi/hilang marker dan smoothing pose. Objek 3D bertahan selama **masa tenggang singkat** (5 frame) agar tidak berkedip saat tracking sesaat terputus, lalu **dihapus dari scene** setelah motif benar-benar hilang. Panel info dan status temuan tetap "sticky" |
 
 ### 📚 Koleksi Batik
 
@@ -225,8 +225,8 @@ flowchart TD
     HIT -->|Ya| SEEN["MarkerConfirmationTracker.onMarkerSeen"]
 
     MISS --> CNT{"Sudah 5 frame hilang?"}
-    CNT -->|Belum| LOST["ArState.MarkerLost — pose terakhir dipertahankan sebagai masa tenggang"]
-    CNT -->|Ya| SEARCH["ArState.Searching — pose dan reticle direset"]
+    CNT -->|Belum| LOST["ArState.MarkerLost — pose terakhir dipertahankan, objek 3D masih tampil"]
+    CNT -->|Ya| SEARCH["ArState.Searching — pose dihapus, objek 3D hilang dari layar"]
 
     SEEN --> CONF{"Sudah 2 frame berturut-turut sama?"}
     CONF -->|Belum| CAND["ArState.MarkerDetected"]
@@ -323,7 +323,7 @@ stateDiagram-v2
     MarkerDetected --> Tracking: 2 frame berturut-turut + pose valid
     Tracking --> MarkerLost: motif hilang sementara
     MarkerLost --> Tracking: motif kembali, pose terakhir dipertahankan
-    MarkerLost --> Searching: 5 frame hilang berturut-turut
+    MarkerLost --> Searching: 5 frame hilang berturut-turut — pose dihapus, model 3D hilang
     MarkerDetected --> Searching: motif hilang sebelum terkonfirmasi
     Searching --> Error: OpenCV tidak tersedia atau deteksi gagal
     Tracking --> Error: exception pada pipeline
@@ -354,7 +354,7 @@ stateDiagram-v2
 
 1. Dari panel informasi, tekan **Lihat Detail** untuk membuka halaman detail motif lengkap.
 2. Atau tekan **Mulai Kuis** untuk mengerjakan **10 soal acak** dari bank soal (bawaan + buatan pengguna).
-3. Setelah selesai, tekan **Kembali** untuk kembali ke layar AR; status tracking dan model 3D tetap tampil.
+3. Setelah selesai, tekan **Kembali** untuk kembali ke layar AR. Panel info dan status temuan tetap tersedia; model 3D tetap tampil hanya selama motif masih terdeteksi, dan hilang otomatis saat motif tidak lagi terlihat kamera.
 
 ### Skenario 3 — Melihat Koleksi
 
@@ -425,7 +425,7 @@ Versi dependency dikelola terpusat melalui **version catalog** di `gradle/libs.v
 | `namespace` dan `applicationId` | `com.jelajahbatikjambi` |
 | `minSdk` | 26 (Android 8.0 Oreo) |
 | `compileSdk` dan `targetSdk` | 37 |
-| `versionCode` dan `versionName` | 11 / 1.5.0 |
+| `versionCode` dan `versionName` | 12 / 1.6.0 |
 | Target bytecode Java | 11 |
 | Build features | `compose = true`, `buildConfig = true` |
 
@@ -552,6 +552,7 @@ JelajahBatikJambi/
 │       │   │   ├── ar/                     # engine deteksi dan pose, bebas Compose
 │       │   │   │   ├── ArController.kt     # orkestrator pipeline per frame
 │       │   │   │   ├── ArState.kt          # status Searching, Tracking, dan lainnya
+│       │   │   │   ├── ArRenderPose.kt     # aturan pose => objek 3D tampil/hilang
 │       │   │   │   ├── ImageTargetDetector.kt  # detektor ORB, jalur aktif
 │       │   │   │   ├── ArucoDetector.kt        # detektor ArUco, jalur alternatif
 │       │   │   │   ├── MarkerConfirmationTracker.kt # debounce konfirmasi dan hilang
@@ -617,7 +618,7 @@ Prinsip yang dipegang:
 - **`ar/`, `camera/`, dan `render/` tidak mengimpor Compose.** Semua keluar-masuk melalui `StateFlow` dan fungsi biasa, sehingga logika inti dapat diuji tanpa Android.
 - **Konten punya satu sumber kebenaran.** `MotifRepository` menggabungkan motif bawaan (`assets/data/batik.json`), hasil edit pengguna (tabel `batik_overrides`), dan motif custom (tabel `custom_motifs`) menjadi satu `Flow<List<BatikData>>`. Semua konsumen — AR, Koleksi, Detail, dan Kuis — mengamati aliran yang sama, sehingga edit dan motif baru langsung terlihat di seluruh aplikasi. Target deteksi AR dibangun dari `imagePath` serta `markerId` pada daftar tersebut, bukan dari daftar gambar hardcoded kedua.
 - **UI hanya mengamati, bukan memutuskan.** ViewModel mengekspos `StateFlow`, dan keputusan bisnis seperti kapan menyimpan penemuan terjadi di ViewModel.
-- **State komposit tetap di screen.** Rotasi, offset, dan skala yang dapat diubah pengguna di AR sengaja disimpan di `ArScreen` agar bertahan saat tracking sesaat terputus. Sementara itu `pose` dan `detectedBatik` di ViewModel bersifat *sticky* agar objek dan panel tidak berkedip hilang.
+- **State komposit tetap di screen.** Rotasi, offset, dan skala yang dapat diubah pengguna di AR sengaja disimpan di `ArScreen` agar bertahan saat tracking sesaat terputus. `detectedBatik` di ViewModel tetap *sticky* agar panel dan tombol kuis tidak hilang, tetapi `pose` **tidak** sticky: `poseForRendering` hanya meneruskan pose saat `Tracking` atau `MarkerLost`, sehingga model 3D dihapus dari scene begitu motif benar-benar tidak terdeteksi.
 
 ---
 
@@ -652,7 +653,8 @@ CoordinateConverter.toPose()                ruang kamera OpenCV ke ruang render
    ▼
 PoseSmoother.smooth()                       lerp posisi dan slerp rotasi, faktor 0.35
    ▼
-StateFlow<Pose>  ---------------------------->  FilamentView, overlay 3D
+StateFlow<Pose>  ---> ArViewModel.poseForRendering ---> FilamentView, overlay 3D
+                                               (null saat Searching/Error => model hilang)
 StateFlow<ArState> ------------------------->  Reticle, StatusPill, InfoPanel
 ```
 
@@ -838,6 +840,7 @@ Parameter opsional pada rute kuis dan buat soal memakai `defaultValue = -1` dan 
 | Berkas | Cakupan |
 |---|---|
 | `MarkerConfirmationTrackerTest` | State machine konfirmasi dan hilang marker |
+| `ArRenderPoseTest` | Aturan tampil/hilangnya objek 3D: Tracking dan MarkerLost memakai pose, Searching/Error/MarkerDetected/Initializing menyembunyikannya |
 | `PoseSmootherTest` | Lerp posisi, slerp rotasi, quaternion double-cover, dan reset |
 | `BatikJsonParsingTest` | Parsing `batik.json`, dengan parser dipisah sebagai fungsi murni |
 | `BatikOverrideMergeTest` | Aturan merge motif bawaan + override + custom: field kosong mempertahankan nilai asli, dan reset mengembalikan data bawaan utuh |
@@ -851,7 +854,7 @@ Parameter opsional pada rute kuis dan buat soal memakai `defaultValue = -1` dan 
 | `ArStatusIndicatorTest` | Pill status sticky "Motif ditemukan" setelah temuan pertama, dan Error tetap ditampilkan apa adanya |
 | `ExampleUnitTest` | Smoke test bawaan template |
 
-Total **63 unit test**.
+Total **70 unit test**.
 
 ### Instrumentation test di `app/src/androidTest`
 

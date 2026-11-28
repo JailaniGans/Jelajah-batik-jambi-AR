@@ -13,6 +13,7 @@ import com.jelajahbatikjambi.ar.DetectedRegion
 import com.jelajahbatikjambi.ar.ImageTargetDetector
 import com.jelajahbatikjambi.ar.MotifDetector
 import com.jelajahbatikjambi.ar.Pose
+import com.jelajahbatikjambi.ar.poseForRendering
 import com.jelajahbatikjambi.data.model.BatikData
 import com.jelajahbatikjambi.data.repository.DiscoveryRepository
 import com.jelajahbatikjambi.data.repository.MotifRepository
@@ -57,13 +58,17 @@ import kotlinx.coroutines.launch
  * freshly re-photoed motif is scannable immediately, including while this
  * screen is already open, with no detector rebuild and no restart.
  *
- * [pose] and [detectedBatik] are "sticky" (§ user request: don't let the 3D
- * object/info panel/quiz button vanish just because the camera moved and
- * tracking briefly dropped out) — [ArController] itself still reports
- * [ArState.Searching]/[ArState.MarkerLost] truthfully for the status pill
- * and scan reticle, but once a marker has been confirmed at least once, the
- * last known pose and matched [BatikData] are kept here rather than cleared,
- * updating only when a *different* marker is subsequently confirmed.
+ * [detectedBatik] stays "sticky" once a motif has been confirmed (§ user
+ * request: the info panel and quiz shortcut keep working after the camera
+ * moves away). [pose] does **not**: it is published only while the motif is
+ * actually tracked, plus the short [ArState.MarkerLost] grace period that
+ * prevents a one-frame blip from making the overlay flicker. When tracking is
+ * really lost ([ArState.Searching]) the pose becomes null and the 3D model is
+ * removed from the scene — the object disappears from the screen even though
+ * the panel remains available (§ user request: "objek 3d nya menghilang").
+ *
+ * [ArController] itself still reports [ArState.Searching]/[ArState.MarkerLost]
+ * truthfully for the status pill and scan reticle.
  */
 class ArViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -83,13 +88,13 @@ class ArViewModel(application: Application) : AndroidViewModel(application) {
     val debugMetrics: StateFlow<DebugMetrics> = controller.debugMetrics
     val detectedRegion: StateFlow<DetectedRegion?> = controller.detectedRegion
 
-    // Keeps the last non-null pose instead of snapping back to null the
-    // moment ArController clears it (Searching) — the 3D object stays put
-    // on screen (and stays interactive/rotatable) through a lost-tracking
-    // blip instead of disappearing and reappearing.
-    val pose: StateFlow<Pose?> = controller.pose
-        .scan(null as Pose?) { previous, current -> current ?: previous }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+    // Render pose: cleared as soon as the motif is no longer detected. The
+    // grace period lives in ArController/ArState.MarkerLost, so a brief blip
+    // still keeps the object on screen, but a real loss (Searching) or an
+    // error hides it. See poseForRendering for the exact rule.
+    val pose: StateFlow<Pose?> = combine(controller.state, controller.pose) { state, trackedPose ->
+        poseForRendering(state, trackedPose)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     // Same stickiness for which marker is considered "confirmed": once set,
     // only a genuinely different marker being confirmed replaces it — a

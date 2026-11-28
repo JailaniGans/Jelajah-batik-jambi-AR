@@ -82,6 +82,7 @@ class ArController(
 
     fun onFrame(image: ImageProxy) {
         if (!OpenCvSupport.isAvailable) {
+            clearPose()
             _state.value = ArState.Error("OpenCV tidak tersedia")
             return
         }
@@ -108,8 +109,10 @@ class ArController(
             fun applyDecision(decision: MarkerConfirmationTracker.Decision) {
                 when (decision) {
                     is MarkerConfirmationTracker.Decision.Searching -> {
-                        _pose.value = null
-                        poseSmoother.reset()
+                        // Marker really gone: drop the last pose so the 3D
+                        // overlay is removed from the scene (ArViewModel maps
+                        // this combination to a null render pose).
+                        clearPose()
                         _state.value = ArState.Searching
                     }
 
@@ -118,7 +121,10 @@ class ArController(
                     }
 
                     is MarkerConfirmationTracker.Decision.Lost -> {
-                        // Grace period: keep the last pose so the object/panel don't vanish yet.
+                        // Short grace period: keep the last pose so the object
+                        // doesn't flicker on a one-frame dropout. Once the
+                        // debounce expires, Searching clears it for good and
+                        // the 3D object disappears.
                         _state.value = ArState.MarkerLost(decision.markerId)
                     }
 
@@ -142,6 +148,7 @@ class ArController(
             _debugMetrics.value = _debugMetrics.value.copy(detectionMs = detectionMs, poseMs = poseMs)
         } catch (t: Throwable) {
             Log.e(TAG, "Marker detection/pose estimation failed", t)
+            clearPose()
             _state.value = ArState.Error("Deteksi marker gagal")
         } finally {
             mat.release()
@@ -157,8 +164,17 @@ class ArController(
             _pose.value = poseSmoother.smooth(CoordinateConverter.toPose(rawPose))
             ArState.Tracking(markerId)
         } else {
+            // Confirmed visually but no usable pose: never leave the previous
+            // frame's transform on screen while the marker can't be placed.
+            clearPose()
             ArState.MarkerDetected(markerId)
         }
+    }
+
+    /** Drops the last known transform so the renderer hides the 3D object. */
+    private fun clearPose() {
+        _pose.value = null
+        poseSmoother.reset()
     }
 
     private fun recordProcessedFrame(nowNanos: Long) {

@@ -134,7 +134,7 @@ fun ArScreen(onBack: () -> Unit, onViewDetail: (Int) -> Unit, onStartQuiz: (Int)
     // spin/move/zoom on one motif doesn't carry over and look wrong on the
     // next — and this state living in ArScreen rather than ArViewModel is
     // exactly why it survives a tracking dropout: it's independent of the
-    // (now-sticky) [ArViewModel.pose]/[ArViewModel.detectedBatik] it's
+    // live [ArViewModel.pose] and the sticky [ArViewModel.detectedBatik] it's
     // layered on top of, only ever reset by an actual motif switch.
     var userRotation by remember(detectedBatik?.id) { mutableStateOf(Quaternion.IDENTITY) }
     var userOffset by remember(detectedBatik?.id) { mutableStateOf(Vector3.ZERO) }
@@ -160,7 +160,11 @@ fun ArScreen(onBack: () -> Unit, onViewDetail: (Int) -> Unit, onStartQuiz: (Int)
                 // SurfaceView into existence that can only fail.
                 if (NativeSupport.isAvailable) {
                     FilamentView(
-                        modelPath = detectedBatik?.modelPath,
+                        // No pose means the motif is no longer detected, so
+                        // drop the model path too: RenderLifecycle removes the
+                        // asset from the scene and the 3D object leaves the
+                        // screen instead of hanging at its last position.
+                        modelPath = arPose?.let { detectedBatik?.modelPath },
                         pose = arPose,
                         userRotation = userRotation,
                         userOffset = userOffset,
